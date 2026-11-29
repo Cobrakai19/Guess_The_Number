@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Guess the Number</title>
+  <style>
+    body {
+      font-family: Tahoma, Arial, sans-serif;
+      background: #030a06;
+      color: #ffffff;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      margin: 0;
+      overflow: hidden;
+    }
+
+    #laserCanvas {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 0;
+      pointer-events: none;
+    }
+
+    .box {
+      position: relative;
+      z-index: 1;
+      background: rgba(15, 23, 42, 0.88);
+      padding: 28px;
+      border-radius: 14px;
+      width: 340px;
+      text-align: center;
+      border: 1px solid rgba(57, 255, 20, 0.4);
+      box-shadow: 0 0 25px rgba(57, 255, 20, 0.25);
+    }
+
+    #boxConfetti {
+      position: absolute;
+      top: -60px;
+      left: -60px;
+      width: calc(100% + 120px);
+      height: calc(100% + 120px);
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    .box > *:not(#boxConfetti) {
+      position: relative;
+      z-index: 11;
+    }
+
+    .top-bar {
+      display: flex;
+      justify-content: flex-end;
+      margin-bottom: 6px;
+    }
+
+    .sound-btn {
+      padding: 5px 10px;
+      font-size: 12px;
+      border-radius: 6px;
+      background: rgba(57, 255, 20, 0.14);
+      color: #39ff14;
+      border: 1px solid rgba(57, 255, 20, 0.45);
+      cursor: pointer;
+      margin: 0;
+    }
+
+    .sound-btn.muted {
+      background: rgba(148, 163, 184, 0.15);
+      color: #cbd5e1;
+      border-color: rgba(148, 163, 184, 0.35);
+    }
+
+    input {
+      width: 80%;
+      padding: 10px;
+      font-size: 18px;
+      border-radius: 8px;
+      border: none;
+      margin: 12px 0;
+      text-align: center;
+    }
+
+    button {
+      padding: 10px 18px;
+      font-size: 16px;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      background: #22c55e;
+      color: #052e16;
+      font-weight: bold;
+      margin: 5px;
+    }
+
+    button.reset {
+      background: #38bdf8;
+      color: #082f49;
+    }
+
+    .msg {
+      margin-top: 15px;
+      min-height: 28px;
+      font-size: 17px;
+      font-weight: bold;
+    }
+
+    .tries {
+      margin-top: 8px;
+      color: #cbd5e1;
+      font-size: 14px;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="laserCanvas"></canvas>
+
+  <div class="box">
+    <canvas id="boxConfetti"></canvas>
+
+    <div class="top-bar">
+      <button type="button" id="soundToggle" class="sound-btn" onclick="toggleSound()">🔊 Sound: ON</button>
+    </div>
+
+    <h2>🎯 Guess the Number</h2>
+    <p>I picked a number between <strong>1</strong> and <strong>50</strong></p>
+
+    <input type="number" id="guessInput" min="1" max="50" placeholder="Enter your guess..." />
+    <div>
+      <button onclick="checkGuess()">Guess</button>
+      <button class="reset" onclick="startGame()">New Game</button>
+    </div>
+
+    <div class="msg" id="message"></div>
+    <div class="tries" id="tries">Attempts: 0</div>
+  </div>
+
+  <script>
+    let secretNumber;
+    let attempts;
+
+    // ==================== Sound System (Web Audio API) ====================
+    let audioCtx = null;
+    let soundEnabled = true;
+    let bgmStarted = false;
+    let bgmInterval = null;
+    let bgmStep = 0;
+
+    function ensureAudioContext() {
+      if (!audioCtx) {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        audioCtx = new AudioContextClass();
+      }
+      if (audioCtx.state === "suspended") {
+        audioCtx.resume();
+      }
+    }
+
+    function playTone(freq, duration, type = "sine", volume = 0.12, delay = 0) {
+      if (!soundEnabled) return;
+      ensureAudioContext();
+
+      const now = audioCtx.currentTime + delay;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(volume, now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+
+      osc.start(now);
+      osc.stop(now + duration + 0.02);
+    }
+
+    function playWrongSound() {
+      playTone(230, 0.14, "sawtooth", 0.09, 0);
+      playTone(165, 0.2, "sawtooth", 0.09, 0.11);
+    }
+
+    function playWinSound() {
+      // Cheerful ascending arpeggio
+      playTone(523.25, 0.14, "triangle", 0.16, 0);     // C5
+      playTone(659.25, 0.14, "triangle", 0.16, 0.1);   // E5
+      playTone(783.99, 0.14, "triangle", 0.16, 0.2);   // G5
+      playTone(1046.5, 0.35, "triangle", 0.18, 0.3);   // C6
+    }
+
+    function startBackgroundMusic() {
+      if (!soundEnabled || bgmStarted) return;
+      ensureAudioContext();
+      bgmStarted = true;
+
+      // Subtle ambient synth pulse matching the neon green laser theme
+      const notes = [110, 146.83, 164.81, 146.83, 130.81, 164.81, 196.0, 164.81];
+      bgmInterval = setInterval(() => {
+        if (!soundEnabled || !audioCtx || audioCtx.state !== "running") return;
+        const freq = notes[bgmStep % notes.length];
+        playTone(freq, 0.32, "sine", 0.035, 0);
+        bgmStep++;
+      }, 420);
+    }
+
+    function toggleSound() {
+      soundEnabled = !soundEnabled;
+      const btn = document.getElementById("soundToggle");
+
+      if (soundEnabled) {
+        btn.textContent = "🔊 Sound: ON";
+        btn.classList.remove("muted");
+        ensureAudioContext();
+        if (!bgmStarted) {
+          startBackgroundMusic();
+        }
+      } else {
+        btn.textContent = "🔇 Sound: OFF";
+        btn.classList.add("muted");
+      }
+    }
+
+    // Start background sound on first user interaction
+    ["click", "keydown"].forEach((evt) => {
+      window.addEventListener(evt, () => {
+        if (soundEnabled && !bgmStarted) {
+          startBackgroundMusic();
+        }
+      }, { once: false });
+    });
+
+    // ==================== Game Logic ====================
+    function startGame() {
+      secretNumber = Math.floor(Math.random() * 50) + 1;
+      attempts = 0;
+      document.getElementById("guessInput").value = "";
+      document.getElementById("message").textContent = "";
+      document.getElementById("tries").textContent = "Attempts: 0";
+      document.getElementById("guessInput").focus();
+    }
+
+    function checkGuess() {
+      const input = document.getElementById("guessInput");
+      const guess = Number(input.value);
+      const message = document.getElementById("message");
+
+      if (!guess || guess < 1 || guess > 50) {
+        message.textContent = "⚠️ Enter a number between 1 and 50!";
+        playWrongSound();
+        return;
+      }
+
+      attempts++;
+      document.getElementById("tries").textContent = "Attempts: " + attempts;
+
+      if (guess === secretNumber) {
+        message.textContent = `🎉 Congrats! You won in ${attempts} ${attempts === 1 ? "attempt" : "attempts"}!`;
+        playWinSound();
+        celebrateInBox();
+      } else if (guess < secretNumber) {
+        message.textContent = "⬆️ The secret number is higher";
+        playWrongSound();
+      } else {
+        message.textContent = "⬇️ The secret number is lower";
+        playWrongSound();
+      }
+
+      input.value = "";
+      input.focus();
+    }
+
+    // Press Enter to submit guess
+    document.getElementById("guessInput").addEventListener("keydown", function (event) {
+      if (event.key === "Enter") {
+        checkGuess();
+      }
+    });
+
+    // Neon green laser dots moving across the screen edge-to-edge
+    const canvas = document.getElementById("laserCanvas");
+    const ctx = canvas.getContext("2d");
+
+    function resizeCanvas() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    }
+    window.addEventListener("resize", resizeCanvas);
+    resizeCanvas();
+
+    const dots = [];
+    const dotCount = 12;
+
+    function createDot() {
+      const side = Math.floor(Math.random() * 4);
+      let startX, startY, endX, endY;
+
+      if (side === 0) {
+        startX = 0;
+        startY = Math.random() * canvas.height;
+        endX = canvas.width;
+        endY = Math.random() * canvas.height;
+      } else if (side === 1) {
+        startX = canvas.width;
+        startY = Math.random() * canvas.height;
+        endX = 0;
+        endY = Math.random() * canvas.height;
+      } else if (side === 2) {
+        startX = Math.random() * canvas.width;
+        startY = 0;
+        endX = Math.random() * canvas.width;
+        endY = canvas.height;
+      } else {
+        startX = Math.random() * canvas.width;
+        startY = canvas.height;
+        endX = Math.random() * canvas.width;
+        endY = 0;
+      }
+
+      const dx = endX - startX;
+      const dy = endY - startY;
+      const distance = Math.hypot(dx, dy);
+      const speed = Math.random() * 8 + 6;
+
+      return {
+        x: startX,
+        y: startY,
+        vx: (dx / distance) * speed,
+        vy: (dy / distance) * speed,
+        radius: Math.random() * 2 + 2.5
+      };
+    }
+
+    for (let i = 0; i < dotCount; i++) {
+      dots.push(createDot());
+    }
+
+    function animateDots() {
+      ctx.fillStyle = "rgba(3, 10, 6, 0.18)";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      dots.forEach((dot) => {
+        dot.x += dot.vx;
+        dot.y += dot.vy;
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(dot.x, dot.y, dot.radius, 0, Math.PI * 2);
+        ctx.fillStyle = "#39ff14";
+        ctx.shadowColor = "#39ff14";
+        ctx.shadowBlur = 18;
+        ctx.fill();
+        ctx.restore();
+
+        if (
+          dot.x < -20 ||
+          dot.x > canvas.width + 20 ||
+          dot.y < -20 ||
+          dot.y > canvas.height + 20
+        ) {
+          Object.assign(dot, createDot());
+        }
+      });
+
+      requestAnimationFrame(animateDots);
+    }
+
+    animateDots();
+
+    // Confetti burst extending slightly outside the box on win
+    const box = document.querySelector(".box");
+    const boxCanvas = document.getElementById("boxConfetti");
+    const boxCtx = boxCanvas.getContext("2d");
+    let boxParticles = [];
+    let boxAnimId = null;
+
+    function syncBoxCanvasSize() {
+      const pad = 60;
+      boxCanvas.width = box.clientWidth + pad * 2;
+      boxCanvas.height = box.clientHeight + pad * 2;
+    }
+
+    function celebrateInBox() {
+      syncBoxCanvasSize();
+      if (boxAnimId) cancelAnimationFrame(boxAnimId);
+
+      const pad = 60;
+      const boxW = box.clientWidth;
+      const boxH = box.clientHeight;
+      const colors = ["#39ff14", "#22c55e", "#facc15", "#38bdf8", "#f472b6"];
+      boxParticles = [];
+
+      for (let i = 0; i < 65; i++) {
+        const spawnX = pad + boxW * (0.15 + Math.random() * 0.7);
+        const spawnY = pad + boxH * (0.3 + Math.random() * 0.55);
+
+        boxParticles.push({
+          x: spawnX,
+          y: spawnY,
+          vx: (Math.random() - 0.5) * 7.5,
+          vy: -(Math.random() * 5.5 + 2),
+          gravity: 0.18,
+          size: Math.random() * 5 + 3,
+          color: colors[Math.floor(Math.random() * colors.length)],
+          alpha: 1,
+          decay: Math.random() * 0.02 + 0.015
+        });
+      }
+
+      function renderBoxParticles() {
+        boxCtx.clearRect(0, 0, boxCanvas.width, boxCanvas.height);
+
+        boxParticles.forEach((p) => {
+          p.vy += p.gravity;
+          p.x += p.vx;
+          p.y += p.vy;
+          p.alpha -= p.decay;
+
+          const edgeMargin = 10;
+          if (
+            p.x < edgeMargin ||
+            p.x > boxCanvas.width - edgeMargin ||
+            p.y < edgeMargin ||
+            p.y > boxCanvas.height - edgeMargin
+          ) {
+            p.alpha -= 0.08;
+          }
+
+          if (p.alpha > 0) {
+            boxCtx.save();
+            boxCtx.globalAlpha = Math.max(p.alpha, 0);
+            boxCtx.fillStyle = p.color;
+            boxCtx.fillRect(p.x, p.y, p.size, p.size * 0.7);
+            boxCtx.restore();
+          }
+        });
+
+        boxParticles = boxParticles.filter((p) => p.alpha > 0);
+
+        if (boxParticles.length > 0) {
+          boxAnimId = requestAnimationFrame(renderBoxParticles);
+        } else {
+          boxCtx.clearRect(0, 0, boxCanvas.width, boxCanvas.height);
+          boxAnimId = null;
+        }
+      }
+
+      renderBoxParticles();
+    }
+
+    // Start game on load
+    startGame();
+  </script>
+</body>
+</html>
